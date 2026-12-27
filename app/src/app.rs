@@ -5,6 +5,7 @@ use prosa::audio::{self, Audio, Shared};
 use prosa::capture::{self, Capture, Packet};
 use prosa::net::{frame, MediaLink, Net, NetEvent};
 use prosa::p2p;
+use prosa::safe::Safe;
 use prosa::sandbox::{Decoded, Sandbox};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -37,6 +38,8 @@ enum Then {
     OpenChannel { call: bool },
     History(i64, bool),
     Ticket,
+    /// Guarda o texto para devolver ao campo se não der para mandar.
+    Sent(i64, String),
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -54,6 +57,8 @@ pub enum Dialog {
     Confirm { text: String, op: Value },
     /// Tirar uma rede salva da tela de entrada, pelo destino.
     Forget(String),
+    /// Código de segurança de uma pessoa.
+    Code(i64),
 }
 
 #[derive(Default)]
@@ -100,6 +105,9 @@ pub struct App {
     pub base: String,
     pub target: String,
     pub creds: Value,
+    pub safe: Result<Safe, String>,
+    /// Nome e marca da chave de quem mandou o link.
+    friend_mark: Option<(String, String)>,
     pub online: bool,
     pub busy: Option<String>,
     /// Rede salva que não respondeu na última tentativa.
@@ -170,6 +178,8 @@ impl App {
             base: String::new(),
             target: String::new(),
             creds: Value::Null,
+            safe: Safe::open(data_dir().join("chaves.json")),
+            friend_mark: None,
             online: false,
             busy: None,
             dead: None,
@@ -253,6 +263,9 @@ impl App {
     pub fn enter(&mut self, target: &str, creds: Value) {
         self.leave_network();
         self.dead = None;
+        if let Err(e) = &self.safe {
+            return self.say(e.clone());
+        }
         self.creds = creds;
         self.epoch = self.tick();
         self.target = target.trim().to_string();
@@ -265,7 +278,8 @@ impl App {
         let (epoch, send) = (self.epoch, self.sender());
         if let Some(link) = p2p::Link::parse(&self.target) {
             self.add_friend = link.amigo.clone();
-            self.target = p2p::Link { amigo: None, ..link.clone() }.to_string();
+            self.friend_mark = link.amigo.clone().zip(link.chave.clone());
+            self.target = p2p::Link { amigo: None, chave: None, ..link.clone() }.to_string();
             if Some(&link.rede) == self.my_network().as_ref() {
                 self.target.clear();
                 self.busy = Some("Abrindo sua rede…".into());
@@ -293,9 +307,12 @@ impl App {
     }
 
     fn connect(&mut self, base: String) {
+        let Ok(safe) = self.safe.clone() else { return };
+        let friend = self.friend_mark.take();
+        safe.enter(&self.rede().unwrap_or(self.target.clone()), friend.as_ref().map(|(n, m)| (n.as_str(), m.as_str())));
         let (epoch, send) = (self.epoch, self.sender());
         self.base = base.clone();
-        self.net = Some(Net::start(self.rt.handle(), base, move |e| send(Ev::Net(epoch, e))));
+        self.net = Some(Net::start(self.rt.handle(), base, safe, move |e| send(Ev::Net(epoch, e))));
     }
 
     pub fn leave_network(&mut self) {
@@ -313,6 +330,7 @@ impl App {
         self.view = View::Friends;
         self.set_ring(None);
         self.add_friend = None;
+        self.friend_mark = None;
     }
 
     pub fn forget(&mut self, target: &str) {
@@ -336,14 +354,23 @@ impl App {
 
     /// Link que dá para mandar a um amigo; já leva o pedido de amizade.
     pub fn invite_link(&self) -> Option<String> {
-        let rede = if self.target.is_empty() { self.my_network()? } else { p2p::Link::parse(&self.target)?.rede };
-        Some(p2p::Link { rede, amigo: Some(self.state.as_ref()?.me.name.clone()) }.to_string())
+        let chave = self.safe.as_ref().ok().map(Safe::my_mark);
+        Some(p2p::Link { rede: self.rede()?, amigo: Some(self.state.as_ref()?.me.name.clone()), chave }.to_string())
+    }
+
+    /// Chave pública da rede em que estamos; um endereço ws:// não tem.
+    fn rede(&self) -> Option<String> {
+        if self.target.is_empty() { self.my_network() } else { p2p::Link::parse(&self.target).map(|l| l.rede) }
     }
 
     // ---- pedidos ----
 
     pub fn request(&mut self, v: Value) {
         self.ask(v, Then::Nothing);
+    }
+
+    pub fn send_text(&mut self, channel: i64, text: String) {
+        self.ask(json!({ "op": "send", "channel": channel, "text": text }), Then::Sent(channel, text));
     }
 
     fn ask(&mut self, mut v: Value, then: Then) {
@@ -483,6 +510,7 @@ impl App {
                 self.leave_network();
             }
             Then::Ticket => self.end_call_local(),
+            Then::Sent(ch, text) if self.channel == Some(ch) && self.form.draft.is_empty() => self.form.draft = text,
             _ => {}
         }
         self.say(e);
@@ -541,7 +569,7 @@ impl App {
                 *now = list;
             }
             Then::Ticket => self.start_media(d.as_str().unwrap_or("")),
-            Then::Nothing => {}
+            Then::Nothing | Then::Sent(..) => {}
         }
     }
 
@@ -562,6 +590,18 @@ impl App {
                 self.messages.retain(|c, _| exists(*c));
                 self.unread.retain(|c| exists(*c));
                 self.complete.retain(|c| exists(*c));
+            }
+            // Chave nova confirmada: o que ela assinou agora pode ser aberto.
+            "trusted" => {
+                if let Some(s) = &mut self.state {
+                    let people = s.friends.iter_mut().chain(s.servers.iter_mut().flat_map(|x| &mut x.members)).chain(s.dms.iter_mut().map(|d| &mut d.user));
+                    people.filter(|p| Some(p.id) == v["user"].as_i64()).for_each(|p| p.changed = false);
+                }
+                self.messages.clear();
+                self.complete.clear();
+                if let Some(c) = self.channel {
+                    self.open_channel(c);
+                }
             }
             "presence" => {
                 let (id, on) = (v["user"].as_i64(), v["on"] == true);
@@ -652,12 +692,13 @@ impl App {
         if self.ensure_sandbox().is_none() {
             return self.leave_call();
         }
-        let (Some(call), Some(sb)) = (&mut self.call, &self.sandbox) else { return };
+        let (Some(call), Some(sb), Ok(safe)) = (&mut self.call, &self.sandbox, &self.safe) else { return };
         let (sb, epoch, tx, ctx) = (sb.clone(), call.epoch, self.tx.clone(), self.ctx.clone());
         let link = MediaLink::start(
             self.rt.handle(),
             &self.base,
             ticket,
+            safe.media(),
             move |from, kind, key, data| {
                 // Vazio é o nosso sinal interno de fim; não pode vir da rede.
                 if !data.is_empty() {

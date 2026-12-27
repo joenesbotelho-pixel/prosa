@@ -46,10 +46,14 @@ impl App {
     /// Devolve (id do usuário, token de sessão).
     fn authenticate(&self, ip: IpAddr, op: &str, v: &Value) -> Result<(i64, String), String> {
         let s = |k: &str| v[k].as_str().unwrap_or("");
-        match op {
+        let card = s("card");
+        if matches!(op, "resume" | "enter") && (card.len() != 128 || !card.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err("Atualize o Prosa para entrar: esta rede usa cifra de ponta a ponta.".into());
+        }
+        let (user, token) = match op {
             "resume" => {
                 let user = self.core().session_user(s("token")).ok_or("Sessão expirada. Entre de novo.")?;
-                Ok((user, s("token").to_string()))
+                (user, s("token").to_string())
             }
             // Sem senha: o nome é de quem tem uma sessão aberta com ele, até sair da conta.
             "enter" => {
@@ -61,10 +65,12 @@ impl App {
                 self.count_try(ip)?;
                 let c = self.core();
                 let user = c.claim_user(name)?;
-                Ok((user, c.new_session(user)?))
+                (user, c.new_session(user)?)
             }
-            _ => Err("Entre na sua conta primeiro.".into()),
-        }
+            _ => return Err("Entre na sua conta primeiro.".into()),
+        };
+        self.core().set_card(user, card)?;
+        Ok((user, token))
     }
 }
 

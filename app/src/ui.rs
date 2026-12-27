@@ -491,7 +491,12 @@ impl App {
             } else if let Some(d) = dm {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let more = tool(ui, Icon::More, "Opções da conversa", Tone::Quiet);
-                    egui::Popup::menu(&more).show(|ui| self.delete_dm(ui, d));
+                    egui::Popup::menu(&more).show(|ui| {
+                        if item(ui, Icon::Shield, "Código de segurança", false).clicked() {
+                            self.dialog = Some(Dialog::Code(d.user.id));
+                        }
+                        self.delete_dm(ui, d);
+                    });
                     if button(ui, Some(Icon::Call), if st.peers(ch).is_empty() { "Ligar" } else { "Entrar na chamada" }, Tone::Go, 0.0).clicked() {
                         self.join_call(ch);
                     }
@@ -499,6 +504,18 @@ impl App {
             }
         });
         ui.add_space(6.0);
+        for p in st.changed(ch) {
+            Frame::new().fill(CARD).corner_radius(14).inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if button(ui, Some(Icon::Shield), "Conferir", Tone::Accent, 0.0).clicked() {
+                        self.dialog = Some(Dialog::Code(p.id));
+                    }
+                    let t = format!("A chave de segurança de {} mudou. Até você conferir, nada do que você mandar será aberto por essa pessoa.", p.name);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(egui::Label::new(t).wrap()));
+                });
+            });
+            ui.add_space(4.0);
+        }
         if voice_only {
             if in_call {
                 self.stage(ui, st, ch);
@@ -634,7 +651,7 @@ impl App {
                     let enter = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
                     if (enter || sent) && !self.form.draft.trim().is_empty() && self.online {
                         let t = std::mem::take(&mut self.form.draft);
-                        self.request(json!({ "op": "send", "channel": ch, "text": t }));
+                        self.send_text(ch, t);
                         r.request_focus();
                     }
                 });
@@ -644,7 +661,7 @@ impl App {
             let list = self.messages.get(&ch).cloned().unwrap_or_default();
             let owner = st.servers.iter().any(|s| self.is_me(s.owner) && s.channels.iter().any(|c| c.id == ch));
             if list.is_empty() {
-                return empty(ui, Icon::Chat, "Nada por aqui ainda", "Mande a primeira mensagem e comece a prosa.");
+                return empty(ui, Icon::Chat, "Nada por aqui ainda", "Mande a primeira mensagem e comece a prosa. Ela sai cifrada de ponta a ponta.");
             }
             ScrollArea::vertical().id_salt(ch).stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -691,7 +708,11 @@ impl App {
                                         ui.label(dim(hour).small());
                                     });
                                 }
-                                ui.add(egui::Label::new(&m.text).wrap().selectable(true));
+                                let text = RichText::new(&m.text);
+                                ui.add(egui::Label::new(if m.seal == "closed" { text.color(DIM).italics() } else { text }).wrap().selectable(true));
+                                if m.seal == "plain" {
+                                    ui.label(dim("Sem cifra de ponta a ponta").small());
+                                }
                             });
                         });
                     });
@@ -1003,6 +1024,33 @@ impl App {
                 Dialog::Share => self.share(ui),
                 Dialog::Add => self.add_server(ui),
                 Dialog::NewChannel(s) => self.new_channel(ui, *s),
+                Dialog::Code(user) => {
+                    let who = self.state.as_ref().and_then(|s| s.people().find(|p| p.id == *user).cloned()).unwrap_or_default();
+                    ui.label(RichText::new("Código de segurança").font(bold(22.0)));
+                    if who.changed {
+                        ui.add(egui::Label::new(format!("A chave de {} mudou. Isso acontece quando a pessoa troca de aparelho ou outra pessoa pega o nome, mas também se quem criou a rede tentar se passar por ela.", who.name)).wrap());
+                    }
+                    ui.add(egui::Label::new(dim(format!("Compare com {} por outro meio, como uma ligação comum. Se o código for igual nos dois aparelhos, ninguém está no meio.", who.name))).wrap());
+                    ui.add_space(6.0);
+                    let code = self.safe.as_ref().ok().and_then(|s| s.code(*user));
+                    let has = code.is_some();
+                    let shown = code.unwrap_or_else(|| "Essa pessoa ainda não entrou com a versão nova do Prosa.".into());
+                    ui.add(egui::Label::new(strong(shown, 19.0)).wrap().selectable(true));
+                    ui.add_space(10.0);
+                    if who.changed && has {
+                        if let Some(yes) = self.answer(ui, "Confiar na chave nova", Tone::Accent, true) {
+                            if yes {
+                                self.request(json!({ "op": "_trust", "user": user }));
+                            }
+                            self.dialog = None;
+                        }
+                    } else {
+                        let w = ui.available_width();
+                        if button(ui, None, "Fechar", Tone::Plain, w).clicked() {
+                            self.dialog = None;
+                        }
+                    }
+                }
                 Dialog::Forget(target) => {
                     let name = self.cfg.networks.iter().find(|n| n.target == *target).map(|n| n.name.clone()).unwrap_or_default();
                     ui.add(egui::Label::new(strong(format!("Remover {name} da lista?"), 18.0)).wrap());
@@ -1235,7 +1283,7 @@ impl App {
                         self.leave_network();
                     }
                     if button(ui, Some(Icon::Leave), "Sair da conta", Tone::Off, 0.0).clicked() {
-                        self.dialog = Some(Dialog::Confirm { text: "Sair da conta? O nome fica livre: quem entrar com ele nesta rede assume a conta e vê as conversas.".into(), op: json!({ "op": "logout" }) });
+                        self.dialog = Some(Dialog::Confirm { text: "Sair da conta? O nome fica livre: outra pessoa pode entrar com ele nesta rede. Suas mensagens cifradas só abrem neste aparelho.".into(), op: json!({ "op": "logout" }) });
                     }
                 });
             });

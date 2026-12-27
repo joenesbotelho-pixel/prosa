@@ -62,6 +62,8 @@ import java.util.Date
 
 /** Pergunta antes de algo que não volta atrás. */
 private var confirm by mutableStateOf<Pair<String, () -> Unit>?>(null)
+/** De quem mostrar o código de segurança. */
+private var checking by mutableStateOf<Person?>(null)
 /** Janela de um campo só: título, dica e o que fazer com o texto. */
 private var prompt by mutableStateOf<Triple<String, String, (String) -> Unit>?>(null)
 
@@ -79,6 +81,25 @@ fun Screen() = Box(Modifier.fillMaxSize().background(BASE)) {
     st?.let { Ringing(it) }
     confirm?.let { (text, go) ->
         AlertDialog({ confirm = null }, { Button("Confirmar", Tone.Danger) { confirm = null; go() } }, dismissButton = { Button("Voltar", Tone.Quiet) { confirm = null } }, text = { Text(text) })
+    }
+    checking?.let { p ->
+        val code = remember(p) { Native.code(p.id) }
+        AlertDialog(
+            { checking = null },
+            {
+                if (p.changed && code != null) Button("Confiar na chave nova", Tone.Accent) { checking = null; Prosa.request("_trust", "user" to p.id) }
+                else Button("Fechar") { checking = null }
+            },
+            dismissButton = { if (p.changed && code != null) Button("Voltar", Tone.Quiet) { checking = null } },
+            title = { Text("Código de segurança") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (p.changed) Text("A chave de ${p.name} mudou. Isso acontece quando a pessoa troca de aparelho ou outra pessoa pega o nome, mas também se quem criou a rede tentar se passar por ela.")
+                    Text("Compare com ${p.name} por outro meio, como uma ligação comum. Se o código for igual nos dois aparelhos, ninguém está no meio.", color = DIM)
+                    Text(code ?: "Essa pessoa ainda não entrou com a versão nova do Prosa.", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
     }
     prompt?.let { (title, hint, go) ->
         var s by remember(title) { mutableStateOf("") }
@@ -174,7 +195,7 @@ private fun Home(st: State) {
         }
         Menu(Ic.More, "Opções da rede") { close ->
             Entry("Voltar à entrada", Ic.Back) { close(); Prosa.leaveNetwork() }
-            Entry("Sair da conta de ${st.me.name}", Ic.Leave, true) { close(); confirm = "Sair da conta? O nome fica livre: quem entrar com ele nesta rede assume a conta e vê as conversas." to { Prosa.logout() } }
+            Entry("Sair da conta de ${st.me.name}", Ic.Leave, true) { close(); confirm = "Sair da conta? O nome fica livre: outra pessoa pode entrar com ele nesta rede. Suas mensagens cifradas só abrem neste aparelho." to { Prosa.logout() } }
         }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).verticalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
@@ -346,11 +367,20 @@ private fun ColumnScope.ChatPage(st: State, ch: Long) {
         if (dm != null && Prosa.call?.channel != ch) {
             val calling = st.peers(ch).isNotEmpty()
             if (calling) Button("Entrar", Tone.Go, icon = Ic.Call) { mic { Prosa.joinCall(ch) } } else IconButton(Ic.Call, "Ligar", Tone.Go) { mic { Prosa.joinCall(ch) } }
-            Menu(Ic.More, "Opções da conversa") { close -> DeleteDm(dm, close) }
+            Menu(Ic.More, "Opções da conversa") { close ->
+                Entry("Código de segurança", Ic.Shield) { close(); checking = dm.user }
+                DeleteDm(dm, close)
+            }
+        }
+    }
+    st.changed(ch).forEach { p ->
+        Row(Modifier.fillMaxWidth().padding(12.dp, 4.dp).clip(RoundedCornerShape(14.dp)).background(CARD).padding(14.dp, 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Text("A chave de segurança de ${p.name} mudou. Até você conferir, nada do que você mandar será aberto por essa pessoa.", Modifier.weight(1f), fontSize = 14.sp)
+            Button("Conferir", Tone.Accent) { checking = p }
         }
     }
     val list = Prosa.messages[ch]
-    if (list != null && list.isEmpty()) Empty(Ic.Chat, "Nada por aqui ainda", "Mande a primeira mensagem e comece a prosa.", Modifier.weight(1f)) else {
+    if (list != null && list.isEmpty()) Empty(Ic.Chat, "Nada por aqui ainda", "Mande a primeira mensagem e comece a prosa. Ela sai cifrada de ponta a ponta.", Modifier.weight(1f)) else {
         val scroll = rememberLazyListState()
         val all = list.orEmpty()
         // Mensagem nova: desce até ela, a não ser que a pessoa esteja lendo as antigas.
@@ -372,7 +402,8 @@ private fun ColumnScope.ChatPage(st: State, ch: Long) {
                                 Text(m.name, color = tint(m.user).first, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                                 Text(DateFormat.getTimeFormat(ctx).format(Date(m.ts)), color = DIM, fontSize = 12.sp)
                             }
-                            Text(m.text)
+                            Text(m.text, color = if (m.seal == "closed") DIM else TEXT)
+                            if (m.seal == "plain") Text("Sem cifra de ponta a ponta", color = DIM, fontSize = 12.sp)
                         }
                         DropdownMenu(menu, { menu = false }) {
                             Entry("Copiar", Ic.Copy) { menu = false; copy(ctx, m.text, "Mensagem copiada.") }
@@ -389,8 +420,9 @@ private fun ColumnScope.ChatPage(st: State, ch: Long) {
         val ok = draft.isNotBlank() && Prosa.online
         IconButton(Ic.Send, "Enviar mensagem", if (ok) Tone.Accent else Tone.Plain, 54.dp) {
             if (ok) {
-                Prosa.request("send", "channel" to ch, "text" to draft.trim())
+                val text = draft.trim()
                 draft = ""
+                Prosa.request("send", "channel" to ch, "text" to text, fail = { if (draft.isEmpty()) draft = text })
             }
         }
     }

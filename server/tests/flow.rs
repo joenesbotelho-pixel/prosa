@@ -22,6 +22,9 @@ impl C {
     async fn call(&mut self, mut v: Value) -> Value {
         self.n += 1;
         v["id"] = json!(self.n);
+        if (v["op"] == "enter" || v["op"] == "resume") && v["card"].is_null() {
+            v["card"] = json!("a1".repeat(64));
+        }
         self.ws.send(Message::text(v.to_string())).await.unwrap();
         loop {
             if let Message::Text(t) = self.ws.next().await.unwrap().unwrap() {
@@ -88,6 +91,7 @@ async fn accounts() {
     let mut a = C { ws, events: vec![], n: 0, id: 0, conn: 0 };
     a.fails(json!({"op":"server_create","name":"x"})).await; // sem login
     a.fails(json!({"op":"enter","name":"<b>"})).await;
+    a.fails(json!({"op":"enter","name":"Ana","card":"velho"})).await; // app sem cifra
     let token = a.ok(json!({"op":"enter","name":"Ana"})).await["token"].clone();
 
     let ws = connect_async(format!("ws://{addr}/ws")).await.unwrap().0;
@@ -125,6 +129,11 @@ async fn friends_dm_and_call() {
     let ta = a.ok(json!({"op":"voice_join","channel":dm})).await;
     assert_eq!(b.seen("ring").await.len(), 1);
     let tb = b.ok(json!({"op":"voice_join","channel":dm})).await;
+    c.fails(json!({"op":"voice_key","env":"x"})).await; // fora da chamada
+    a.ok(json!({"op":"voice_key","env":"selada"})).await;
+    let k = b.seen("voice_key").await;
+    assert_eq!((&k[0]["env"], &k[0]["from"], &k[0]["user"]), (&json!("selada"), &json!(a.conn), &json!(a.id)));
+    assert!(c.seen("voice_key").await.is_empty() && a.seen("voice_key").await.is_empty());
 
     assert!(lane(&addr, json!("falso"), "voice").await.next().await.is_none_or(|m| m.is_err() || m.unwrap().is_close()));
     let (mut va, mut vb) = (lane(&addr, ta.clone(), "voice").await, lane(&addr, tb.clone(), "voice").await);

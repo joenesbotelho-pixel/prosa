@@ -6,9 +6,11 @@ import android.content.Context
 object Native {
     init { System.loadLibrary("prosa_android") }
 
-    @JvmStatic external fun start(context: Context)
+    @JvmStatic external fun start(context: Context, dir: String)
     @JvmStatic external fun parse(link: String): String?
-    @JvmStatic external fun join(epoch: Long, rede: String)
+    @JvmStatic external fun join(epoch: Long, rede: String, friend: String, mark: String)
+    @JvmStatic external fun mark(): String?
+    @JvmStatic external fun code(user: Long): String?
     @JvmStatic external fun leave()
     @JvmStatic external fun networkChanged()
     @JvmStatic external fun send(v: String)

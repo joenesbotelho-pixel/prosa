@@ -11,6 +11,9 @@ pub struct Person {
     pub on: bool,
     #[serde(default)]
     pub status: String,
+    /// A chave dela mudou desde a última vez; veja `prosa_link::safe`.
+    #[serde(default)]
+    pub changed: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -57,6 +60,15 @@ pub struct State {
 }
 
 impl State {
+    pub fn people(&self) -> impl Iterator<Item = &Person> {
+        self.friends.iter().chain(self.servers.iter().flat_map(|s| &s.members)).chain(self.dms.iter().map(|d| &d.user))
+    }
+    /// Quem deste canal trocou de chave e ainda não foi confirmado.
+    pub fn changed(&self, channel: i64) -> Vec<Person> {
+        let dm = self.dms.iter().filter(|d| d.id == channel).map(|d| &d.user);
+        let server = self.servers.iter().filter(|s| s.channels.iter().any(|c| c.id == channel)).flat_map(|s| &s.members);
+        dm.chain(server).filter(|p| p.changed).cloned().collect()
+    }
     pub fn peers(&self, channel: i64) -> &[Peer] {
         self.voice.get(&channel.to_string()).map_or(&[], Vec::as_slice)
     }
@@ -74,6 +86,9 @@ pub struct Msg {
     pub name: String,
     pub text: String,
     pub ts: i64,
+    /// O que o cofre conferiu: "ok", "plain" (sem cifra) ou "closed" (não abriu).
+    #[serde(default)]
+    pub seal: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]

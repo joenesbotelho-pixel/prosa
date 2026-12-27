@@ -1,6 +1,6 @@
 //! Precisa da pasta `runtime/obs` com o `prosa-obs.exe` e de uma tela ligada:
 //! cargo test -p prosa -- --ignored --nocapture
-use prosa::{capture::*, net::*, p2p, sandbox::*};
+use prosa::{capture::*, net::*, p2p, safe::Safe, sandbox::*};
 use serde_json::{json, Value};
 use std::sync::{mpsc::channel, Arc};
 use std::time::{Duration, Instant};
@@ -18,12 +18,80 @@ fn sandbox_holds() {
 #[test]
 fn links() {
     let id = p2p::public_id(&p2p::new_key()).unwrap();
-    let l = p2p::Link { rede: id.clone(), amigo: Some("Ana".into()) };
+    let l = p2p::Link { rede: id.clone(), amigo: Some("Ana".into()), chave: Some("0f".repeat(16)) };
     assert_eq!(p2p::Link::parse(&format!(" {l}\n")), Some(l));
     assert_eq!(p2p::Link::parse(&format!("prosa:?rede={id}")).unwrap().amigo, None);
     for bad in ["", "prosa:?rede=", "prosa:?rede=abc", "magnet:?xt=1"] {
         assert_eq!(p2p::Link::parse(bad), None);
     }
+}
+
+fn new_safe(name: &str) -> Safe {
+    let p = std::env::temp_dir().join(format!("prosa-cofre-{name}-{:?}-{}.json", std::thread::current().id(), std::process::id()));
+    let _ = std::fs::remove_file(&p);
+    let s = Safe::open(p).unwrap();
+    s.enter("teste", None);
+    s
+}
+
+/// Dois apps e o servidor de verdade: o texto e a voz passam, e quem hospeda só vê o que está cifrado.
+#[test]
+fn host_sees_nothing() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let db = std::env::temp_dir().join(format!("prosa-cego-{}.db", std::process::id()));
+    let (file, l) = (db.clone(), rt.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap());
+    let base = format!("ws://{}", l.local_addr().unwrap());
+    rt.spawn(async move { prosa_server::serve(l, db.to_str().unwrap()).await.unwrap() });
+    let open = |name: &str| {
+        let (safe, (tx, rx)) = (new_safe(name), channel());
+        let net = Net::start(rt.handle(), base.clone(), safe.clone(), move |e| drop(tx.send(e)));
+        let wait = move |ok: &dyn Fn(&Value) -> bool| loop {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("resposta") {
+                NetEvent::Up => return Value::Null,
+                NetEvent::Msg(m) if ok(&m) => return m,
+                _ => {}
+            }
+        };
+        wait(&|_| false);
+        net.send(&json!({"id":1,"op":"enter","name":name}));
+        let conn = wait(&|m| m["re"] == 1)["data"]["conn"].as_u64().unwrap() as u32;
+        (net, wait, safe, conn)
+    };
+    let (a, wa, sa, conn_a) = open("Ana");
+    let (b, wb, sb, _) = open("Beto");
+    a.send(&json!({"id":2,"op":"friend_add","name":"Beto"}));
+    wa(&|m| m["re"] == 2);
+    b.send(&json!({"id":2,"op":"friend_accept","user":1}));
+    wb(&|m| m["re"] == 2);
+    a.send(&json!({"id":3,"op":"dm_open","user":2}));
+    let dm = wa(&|m| m["re"] == 3)["data"].clone();
+    a.send(&json!({"id":4,"op":"send","channel":dm,"text":"palavra-secreta"}));
+    let m = wb(&|m| m["ev"] == "msg");
+    assert_eq!((&m["msg"]["text"], &m["msg"]["seal"]), (&json!("palavra-secreta"), &json!("ok")));
+    b.send(&json!({"id":3,"op":"history","channel":dm}));
+    assert_eq!(wb(&|m| m["re"] == 3)["data"][0]["text"], "palavra-secreta");
+    for ext in ["", "-wal"] {
+        let raw = std::fs::read(format!("{}{ext}", file.display())).unwrap_or_default();
+        assert!(!raw.windows(15).any(|w| w == b"palavra-secreta"), "texto aberto no banco");
+    }
+
+    a.send(&json!({"id":5,"op":"voice_join","channel":dm}));
+    let ta = wa(&|m| m["re"] == 5)["data"].clone();
+    b.send(&json!({"id":4,"op":"voice_join","channel":dm}));
+    let tb = wb(&|m| m["re"] == 4)["data"].clone();
+    let (tx, rx) = channel();
+    let la = MediaLink::start(rt.handle(), &base, ta.as_str().unwrap(), sa.media(), |_, _, _, _| {}, || {});
+    let _lb = MediaLink::start(rt.handle(), &base, tb.as_str().unwrap(), sb.media(), move |f, k, _, d| drop(tx.send((f, k, d))), || {});
+    let mut got = vec![];
+    // Dois segundos: passa pela troca de chave que a entrada do Beto causou.
+    for i in 0..100u8 {
+        la.voice.try_send(frame(0, true, i as u32 * 20, &[i; 40])).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        got.extend(rx.try_iter());
+    }
+    assert!(got.iter().all(|(f, k, d)| (*f, *k, d.len()) == (conn_a, 0, 40)));
+    let first = got.first().unwrap().2[0];
+    assert!(got.len() >= 97 - first as usize && first < 60, "chegaram {} a partir do {first}", got.len());
 }
 
 /// Tela real -> OBS -> rede P2P -> servidor -> rede P2P -> caixa de areia -> quadro pronto.
@@ -43,7 +111,8 @@ fn screen_over_p2p() {
     let connect = |addr: std::net::SocketAddr, name: &str| {
         let base = format!("ws://{addr}");
         let (tx, rx) = channel();
-        let net = Net::start(rt.handle(), base.clone(), move |e| drop(tx.send(e)));
+        let safe = new_safe(name);
+        let net = Net::start(rt.handle(), base.clone(), safe.clone(), move |e| drop(tx.send(e)));
         let name = name.to_string();
         let call = move |v: Value| -> Value {
             net.send(&v);
@@ -58,10 +127,10 @@ fn screen_over_p2p() {
         };
         std::thread::sleep(Duration::from_millis(800));
         let auth = call(json!({"id":1,"op":"enter","name":name}));
-        (base, call, auth["conn"].as_u64().unwrap() as u32)
+        (base, call, auth["conn"].as_u64().unwrap() as u32, safe)
     };
-    let (ba, a, conn_a) = connect(server, "Ana");
-    let (bb, b, _) = connect(via, "Beto");
+    let (ba, a, conn_a, sa) = connect(server, "Ana");
+    let (bb, b, _, sb_) = connect(via, "Beto");
     let s = a(json!({"id":2,"op":"server_create","name":"Teste"}));
     assert!(s.is_i64());
     let st = a(json!({"id":3,"op":"friend_add","name":"Beto"}));
@@ -73,9 +142,9 @@ fn screen_over_p2p() {
 
     let (tx, rx) = channel();
     let sb = Arc::new(Sandbox::start(move |from, kind, d| drop(tx.send((from, kind, d, Instant::now())))).unwrap());
-    let la = MediaLink::start(rt.handle(), &ba, ta.as_str().unwrap(), |_, _, _, _| {}, || {});
+    let la = MediaLink::start(rt.handle(), &ba, ta.as_str().unwrap(), sa.media(), |_, _, _, _| {}, || {});
     let sb2 = sb.clone();
-    let lb = MediaLink::start(rt.handle(), &bb, tb.as_str().unwrap(), move |f, k, key, d| sb2.push(f, k, key, d), || {});
+    let lb = MediaLink::start(rt.handle(), &bb, tb.as_str().unwrap(), sb_.media(), move |f, k, key, d| sb2.push(f, k, key, d), || {});
     std::thread::sleep(Duration::from_millis(800));
     lb.watch(conn_a, 2, true);
 

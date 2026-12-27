@@ -1,6 +1,6 @@
 # Prosa
 
-**Comunicação descentralizada**: chat, voz, vídeo e tela em redes criadas pelas próprias pessoas, sem uma empresa no meio. Cada rede vive no computador de quem a criou, os amigos entram por um link, e uma rede não depende da outra. Para Windows, feito em Rust, com um app Android para entrar nas mesmas redes. Não há senha: quem tem o link entra só com um nome.
+**Comunicação descentralizada**: chat, voz, vídeo e tela em redes criadas pelas próprias pessoas, sem uma empresa no meio. Cada rede vive no computador de quem a criou, os amigos entram por um link, e uma rede não depende da outra. Mensagens, voz, câmera e tela são cifradas de ponta a ponta. Para Windows, feito em Rust, com um app Android para entrar nas mesmas redes. Não há senha: quem tem o link entra só com um nome.
 
 **[Site](https://joenesbotelho-pixel.github.io/prosa/)** · **[Baixar para Windows](https://github.com/joenesbotelho-pixel/prosa/releases/latest/download/Prosa-Windows.exe)** · **[Baixar para Android](https://github.com/joenesbotelho-pixel/prosa/releases/latest/download/Prosa-Android.apk)**
 
@@ -13,7 +13,7 @@
 3. Escolha **Minha rede**, escreva seu nome e entre. Em **Pessoas**, copie seu link e mande a um amigo.
 4. O amigo escolhe **Tenho um link**, cola, escreve o nome dele e entra. O pedido de amizade chega sozinho.
 
-O link tem esta forma: `prosa:?rede=<chave>&amigo=<nome>`. A chave identifica a rede, que é achada pela mesma tabela distribuída que os torrents usam.
+O link tem esta forma: `prosa:?rede=<chave>&amigo=<nome>&chave=<marca>`. A chave identifica a rede, que é achada pela mesma tabela distribuída que os torrents usam.
 
 Durante um vídeo, passe o mouse por cima para ver os controles. Dois cliques abrem a tela cheia; um clique alterna entre destaque e grade; o botão direito tem o volume de cada pessoa.
 
@@ -32,10 +32,27 @@ O Android só atualiza um app assinado com a mesma chave. Guarde uma cópia de `
 
 - A rede só fica no ar enquanto o Prosa de quem a criou estiver aberto. As mensagens ficam no PC dessa pessoa.
 - Vídeo e voz passam pelo PC de quem criou a rede. Com 8 Mbps e 4 pessoas assistindo, são cerca de 32 Mbps de envio.
-- Quem tem o link entra na rede. Ao sair da conta, o nome fica livre: quem entrar com ele assume a conta e as conversas dela.
+- Quem tem o link entra na rede. Ao sair da conta, o nome fica livre para outra pessoa, que não consegue abrir as mensagens cifradas de antes.
 - Use fone de ouvido: não há cancelamento de eco.
 - O modo **Jogo** entra no processo do jogo, como no OBS. Em jogos com anti-cheat, use **Janela**.
-- Quem está na sua rede, e os servidores de apoio que ajudam a conectar, podem ver seu IP. O tráfego entre os computadores é cifrado, mas quem criou a rede tem acesso ao que passa por ela.
+- Quem está na sua rede, e os servidores de apoio que ajudam a conectar, podem ver seu IP.
+
+## Cifra de ponta a ponta
+
+O PC de quem criou a rede guarda e repassa tudo, mas não abre o conteúdo. Cada aparelho cria uma chave secreta, que não sai dele. O código está em `link/src/safe.rs`.
+
+- **Mensagens:** cada uma é cifrada com uma chave de uso único (ChaCha20-Poly1305), selada para cada pessoa do canal (X25519) e assinada por quem escreveu (Ed25519).
+- **Voz, câmera e tela:** cada participante tem uma chave própria na chamada, trocada sempre que alguém entra ou sai.
+- **Contra troca de chaves:** o Prosa guarda a chave de cada pessoa na primeira vez que a vê e avisa se ela mudar. O link de amigo leva uma marca da chave de quem o mandou, então quem hospeda não consegue se passar por essa pessoa. Para conferir as outras, compare o **Código de segurança**, nos três pontos da conversa.
+
+O que ela não cobre:
+
+- Quem hospeda vê nomes, amizades, servidores, canais, membros, horários e o tamanho do que passa. Também pode apagar, atrasar ou repetir mensagens guardadas.
+- Nos servidores, a lista de membros vem de quem hospeda. Só quem aparece nela consegue ler, então repare em nomes que você não conhece.
+- Quem entra em um servidor não lê o que foi escrito antes. Se você perder ou trocar o aparelho, as mensagens antigas não abrem mais.
+- Quem conseguir a chave secreta guardada no seu aparelho pode abrir as mensagens antigas que também obtiver: não há sigilo futuro.
+- Mensagens de versões anteriores continuam sem cifra e aparecem marcadas.
+- O código não passou por auditoria independente.
 
 ## Isolamento
 
@@ -48,7 +65,7 @@ No Android, o vídeo é decodificado pelo sistema, fora do app. A voz é decodif
 | Pasta | O que faz |
 | --- | --- |
 | `app` | Janela e aparelhos de áudio no Windows |
-| `link` | O que PC e celular têm em comum: conexão entre os aparelhos e tratamento da voz |
+| `link` | O que PC e celular têm em comum: conexão entre os aparelhos, cifra de ponta a ponta e tratamento da voz |
 | `android` | App Android em Kotlin; `android/native` é a ponte para o `link` |
 | `server` | Contas, amigos, canais, mensagens e repasse de mídia; roda dentro do app |
 | `capture` | Captura e codificação com a libobs, em processo próprio |

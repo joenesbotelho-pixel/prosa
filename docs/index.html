@@ -59,6 +59,8 @@ nav .logo{gap:12px;color:var(--text);font-size:24px;font-weight:700;margin-right
 .cmp h3{margin-bottom:8px}
 .idea p{color:var(--dim)}
 .idea .how{margin-top:36px}
+.idea .how+.how{margin-top:14px}
+.idea strong{color:var(--text)}
 
 .light{background:#dcebe8;color:#10201f}
 .light p,.light li{color:#34504d}
@@ -166,6 +168,7 @@ footer a{padding-block:8px}
    </figure>
   </div>
   <p class="how">Os aparelhos se acham por uma tabela distribuída, a mesma que os torrents usam. Quando a ligação direta não é possível, servidores de apoio repassam o tráfego já cifrado.</p>
+  <p class="how">O que vocês falam é <strong>cifrado de ponta a ponta</strong>: mensagens, voz, câmera e tela só abrem nos aparelhos de quem participa. Nem quem criou a rede consegue ler ou ouvir uma conversa da qual não faz parte.</p>
  </div>
 </section>
 
@@ -181,7 +184,7 @@ footer a{padding-block:8px}
     <h3>Mande o link</h3><p>Copie seu link em “Pessoas” e envie por onde quiser. Ele leva só a chave da rede e o seu nome.</p></li>
    <li>
     <svg viewBox="0 0 300 170" aria-hidden="true"><path d="M150 85 48 36M150 85 48 134M150 85 252 36M150 85l102 49" stroke="#5f9ba2" stroke-width="5"/><rect x="118" y="53" width="64" height="64" rx="22" fill="#f09234"/><path d="M134 80v10M142 74v22M150 67v36M158 75v20M166 80v10" stroke="#141816" stroke-width="4.500" stroke-linecap="round"/><g fill="#17353a"><rect x="26" y="14" width="44" height="44" rx="15"/><rect x="26" y="112" width="44" height="44" rx="15"/><rect x="230" y="14" width="44" height="44" rx="15"/><rect x="230" y="112" width="44" height="44" rx="15"/></g></svg>
-    <h3>Conversem</h3><p>Quem abre o link só escreve um nome para entrar, sem senha. O pedido de amizade já chega a você. A conexão é cifrada e, quando os roteadores deixam, direta.</p></li>
+    <h3>Conversem</h3><p>Quem abre o link só escreve um nome para entrar, sem senha. O pedido de amizade já chega a você, e o que vocês falam é cifrado de ponta a ponta.</p></li>
   </ol>
  </div>
 </section>
@@ -191,7 +194,7 @@ footer a{padding-block:8px}
   <div class="feat inv">
    <div class="txt"><h2>Canais, servidores e conversas a dois</h2>
     <p>Dentro da rede, cada grupo pode ter o próprio servidor, com canais de texto e salas de voz de até 25 pessoas.</p>
-    <ul><li>Mensagens diretas e chamadas entre amigos</li><li>Excluir conversa: ela some da sua lista</li><li>Convites que mudam quando alguém é expulso</li><li>Volume separado para cada pessoa, no PC</li></ul></div>
+    <ul><li>Mensagens diretas e chamadas entre amigos</li><li>Código de segurança para conferir com quem você fala</li><li>Excluir conversa: ela some da sua lista</li><li>Convites que mudam quando alguém é expulso</li><li>Volume separado para cada pessoa, no PC</li></ul></div>
    <img class="pc" loading="lazy" src="img/pc-conversa.webp" width="1600" height="1032" alt="Canal de texto do Prosa com mensagens de quatro pessoas">
   </div>
   <div class="feat">
@@ -215,7 +218,7 @@ footer a{padding-block:8px}
   <div class="grid">
    <dl>
     <div><dt>A rede depende de quem a criou</dt><dd>Ela só fica no ar enquanto o Prosa dessa pessoa estiver aberto no PC.</dd></div>
-    <div><dt>Quem cria a rede tem acesso ao que passa por ela</dt><dd>O tráfego é cifrado entre os computadores, mas não de ponta a ponta. Entre em redes de pessoas em quem confia.</dd></div>
+    <div><dt>Quem cria a rede vê quem fala com quem</dt><dd>Mensagens, voz e vídeo são cifrados de ponta a ponta. Nomes, horários, canais e lista de membros não são.</dd></div>
     <div><dt>O link é a chave da rede</dt><dd>Não há senha: quem tem o link entra. Cada nome fica com o aparelho que o usou, até a pessoa sair da conta.</dd></div>
     <div><dt>Seu IP pode ser visto</dt><dd>Quem está na rede e os servidores de apoio, que ajudam os computadores a se encontrarem, podem ver seu endereço.</dd></div>
     <div><dt>No PC, use fone de ouvido</dt><dd>Ainda não há cancelamento de eco no Windows.</dd></div>
@@ -256,7 +259,7 @@ footer a{padding-block:8px}
   <dl class="parts">
    <div><dt>app</dt><dd>Janela e aparelhos de áudio no Windows</dd></div>
    <div><dt>android</dt><dd>App para celular, em Kotlin</dd></div>
-   <div><dt>link</dt><dd>Conexão entre os aparelhos e tratamento da voz</dd></div>
+   <div><dt>link</dt><dd>Conexão entre os aparelhos, cifra de ponta a ponta e voz</dd></div>
    <div><dt>server</dt><dd>Contas, canais, mensagens e repasse de mídia, dentro do app</dd></div>
    <div><dt>capture</dt><dd>Captura e codificação com a libobs</dd></div>
    <div><dt>decoder</dt><dd>Decodificação isolada</dd></div>

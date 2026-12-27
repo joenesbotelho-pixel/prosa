@@ -11,6 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::{mpsc, Notify};
 
 const MAX_ROOM: usize = 25;
+/// O texto chega cifrado, com uma chave selada para cada pessoa do canal.
+const MAX_ENVELOPE: usize = 200_000;
 const DENIED: &str = "Você não tem acesso a isso.";
 
 pub struct Tx {
@@ -88,6 +90,8 @@ impl Core {
             CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel,id);
             CREATE TABLE IF NOT EXISTS cleared(channel INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE, user INTEGER NOT NULL REFERENCES users(id), upto INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(channel,user));",
         )?;
+        // Bancos de antes da cifra de ponta a ponta não têm a coluna; nos outros, isto falha à toa.
+        let _ = db.execute("ALTER TABLE users ADD COLUMN card TEXT", []);
         Ok(Core { db, conns: HashMap::new(), rooms: BTreeMap::new(), next_conn: 1, media: Default::default() })
     }
 
@@ -102,6 +106,14 @@ impl Core {
         // A coluna pass ficou das versões com senha.
         self.exec("INSERT INTO users(name,key,pass) VALUES(?,?,'')", params![name, name.to_lowercase()])?;
         Ok(self.db.last_insert_rowid())
+    }
+
+    /// Guarda o cartão público de quem entrou e avisa quem o conhece, se mudou.
+    pub fn set_card(&self, user: i64, card: &str) -> Result<(), String> {
+        if self.exec("UPDATE users SET card=?1 WHERE id=?2 AND card IS NOT ?1", params![card, user])? > 0 {
+            self.sync(&self.related(user));
+        }
+        Ok(())
     }
 
     fn user_named(&self, name: &str) -> Option<i64> {
@@ -217,14 +229,18 @@ impl Core {
         self.conns.values().any(|(u, _)| *u == user)
     }
 
-    fn presence(&self, user: i64, on: bool) {
-        let related = self.list(
+    /// Amigos (ou quase) e colegas de servidor.
+    fn related(&self, user: i64) -> Vec<i64> {
+        self.list(
             "SELECT b FROM friends WHERE a=?1 UNION SELECT a FROM friends WHERE b=?1
              UNION SELECT o.user FROM members m JOIN members o ON o.server=m.server WHERE m.user=?1",
             params![user],
             |r| r.get(0),
-        );
-        self.emit(&related, json!({ "ev": "presence", "user": user, "on": on }));
+        )
+    }
+
+    fn presence(&self, user: i64, on: bool) {
+        self.emit(&self.related(user), json!({ "ev": "presence", "user": user, "on": on }));
     }
 
     fn push(&self, conn: u64, text: String) {
@@ -256,10 +272,10 @@ impl Core {
     pub fn snapshot(&self, user: i64) -> Value {
         let person = |r: &Row| -> rusqlite::Result<Value> {
             let id: i64 = r.get(0)?;
-            Ok(json!({ "id": id, "name": r.get::<_, String>(1)?, "on": self.online(id) }))
+            Ok(json!({ "id": id, "name": r.get::<_, String>(1)?, "on": self.online(id), "card": r.get::<_, Option<String>>("card")? }))
         };
         let friends = self.list(
-            "SELECT u.id,u.name,f.ok,f.a FROM friends f JOIN users u ON u.id=CASE WHEN f.a=?1 THEN f.b ELSE f.a END
+            "SELECT u.id,u.name,f.ok,f.a,u.card FROM friends f JOIN users u ON u.id=CASE WHEN f.a=?1 THEN f.b ELSE f.a END
              WHERE f.a=?1 OR f.b=?1 ORDER BY u.key",
             params![user],
             |r| {
@@ -284,12 +300,12 @@ impl Core {
                 s["channels"] = json!(self.list("SELECT id,name,kind FROM channels WHERE server=? ORDER BY id", params![id], |r| {
                     Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "kind": r.get::<_, String>(2)? }))
                 }));
-                s["members"] = json!(self.list("SELECT u.id,u.name FROM members m JOIN users u ON u.id=m.user WHERE m.server=? ORDER BY u.key", params![id], person));
+                s["members"] = json!(self.list("SELECT u.id,u.name,u.card FROM members m JOIN users u ON u.id=m.user WHERE m.server=? ORDER BY u.key", params![id], person));
                 s
             })
             .collect();
         let dms = self.list(
-            "SELECT u.id,u.name,c.id FROM channels c JOIN users u ON u.id=CASE WHEN c.a=?1 THEN c.b ELSE c.a END
+            "SELECT u.id,u.name,c.id,u.card FROM channels c JOIN users u ON u.id=CASE WHEN c.a=?1 THEN c.b ELSE c.a END
              WHERE c.kind='dm' AND (c.a=?1 OR c.b=?1)
              AND NOT EXISTS(SELECT 1 FROM cleared x WHERE x.channel=c.id AND x.user=?1 AND x.closed=1) ORDER BY u.key",
             params![user],
@@ -520,8 +536,8 @@ impl Core {
             "send" => {
                 let c = self.writable(user, int(v, "channel")?)?;
                 let text = v["text"].as_str().unwrap_or("").trim();
-                if c.kind == "voice" || text.is_empty() || text.chars().count() > 4000 {
-                    return Err("A mensagem precisa ter de 1 a 4000 caracteres.".into());
+                if c.kind == "voice" || text.is_empty() || text.len() > MAX_ENVELOPE {
+                    return Err("Mensagem grande demais.".into());
                 }
                 self.reopen(&c)?;
                 let ts = now();
@@ -573,6 +589,13 @@ impl Core {
                 return Ok(json!(ticket));
             }
             "voice_leave" => self.leave_room(conn),
+            // Chave da chamada, selada para os outros: só passa adiante.
+            "voice_key" => {
+                let ch = self.room_of(conn).ok_or("Você não está em chamada.")?;
+                let env = v["env"].as_str().filter(|e| e.len() <= MAX_ENVELOPE).ok_or("Pedido inválido.")?;
+                let text = json!({ "ev": "voice_key", "channel": ch, "from": conn, "user": user, "env": env }).to_string();
+                self.rooms[&ch].iter().filter(|p| p.conn != conn).for_each(|p| self.push(p.conn, text.clone()));
+            }
             "voice_state" => {
                 let ch = self.room_of(conn).ok_or("Você não está em chamada.")?;
                 if let Some(p) = self.rooms.get_mut(&ch).and_then(|r| r.iter_mut().find(|p| p.conn == conn)) {

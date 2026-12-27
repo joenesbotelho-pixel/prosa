@@ -1,5 +1,5 @@
 //! Rede entre pessoas, sem servidor central. Cada rede é uma chave pública; o link
-//! (no estilo dos magnet links) leva só essa chave, e o endereço é achado na DHT do
+//! (no estilo dos magnet links) leva essa chave, e o endereço é achado na DHT do
 //! BitTorrent. A conexão é QUIC cifrada, direta sempre que os roteadores deixam.
 use iroh::endpoint::{presets, Connection};
 use iroh::{Endpoint, EndpointId, SecretKey};
@@ -16,6 +16,8 @@ const ALPN: &[u8] = b"prosa/1";
 pub struct Link {
     pub rede: String,
     pub amigo: Option<String>,
+    /// Marca do cartão do amigo (`safe::mark`), para a rede não poder trocá-lo.
+    pub chave: Option<String>,
 }
 
 impl Link {
@@ -24,14 +26,16 @@ impl Link {
         let get = |k: &str| query.split('&').find_map(|p| p.strip_prefix(k)).filter(|v| !v.is_empty()).map(str::to_string);
         let rede = get("rede=")?;
         rede.parse::<EndpointId>().ok()?;
-        Some(Link { rede, amigo: get("amigo=") })
+        let chave = get("chave=").filter(|c| c.len() == 32 && c.bytes().all(|b| b.is_ascii_hexdigit()));
+        Some(Link { rede, amigo: get("amigo="), chave })
     }
 }
 
 impl std::fmt::Display for Link {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(f, "prosa:?rede={}", self.rede)?;
-        self.amigo.iter().try_for_each(|a| write!(f, "&amigo={a}"))
+        self.amigo.iter().try_for_each(|a| write!(f, "&amigo={a}"))?;
+        self.chave.iter().try_for_each(|c| write!(f, "&chave={c}"))
     }
 }
 

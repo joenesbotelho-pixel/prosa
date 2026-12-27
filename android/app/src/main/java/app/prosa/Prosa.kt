@@ -76,7 +76,7 @@ object Prosa {
     fun init(context: Context) {
         if (::ctx.isInitialized) return
         ctx = context.applicationContext
-        Native.start(ctx)
+        Native.start(ctx, ctx.filesDir.path)
         sound = Sound(ctx)
         saved = JSONArray(prefs.getString("redes", "[]")).map { Saved(it.getString("rede"), it.getString("name"), it.getString("token")) }
         pushFlags()
@@ -123,7 +123,7 @@ object Prosa {
         addFriend = if (l.isNull("amigo")) null else l.getString("amigo")
         epoch = ++counter
         busy = true
-        Native.join(epoch, rede)
+        Native.join(epoch, rede, addFriend.orEmpty(), if (l.isNull("chave")) "" else l.getString("chave"))
     }
 
     fun leaveNetwork() {
@@ -150,7 +150,7 @@ object Prosa {
     }
 
     /** Link para mandar a um amigo; já leva o pedido de amizade. */
-    fun inviteLink() = "prosa:?rede=$rede&amigo=${state?.me?.name.orEmpty()}"
+    fun inviteLink() = "prosa:?rede=$rede&amigo=${state?.me?.name.orEmpty()}" + Native.mark()?.let { "&chave=$it" }.orEmpty()
 
     // ---- pedidos ----
 
@@ -266,6 +266,19 @@ object Prosa {
                 channel?.let { if (s.dm(it) == null && s.channel(it) == null) channel = null }
                 // Conversa excluída: se voltar, o histórico vem de novo do servidor.
                 (messages.keys + unread.keys).filter { s.dm(it) == null && s.channel(it) == null }.forEach { messages.remove(it); unread.remove(it); complete.remove(it) }
+            }
+            // Chave nova confirmada: o que ela assinou agora pode ser aberto.
+            "trusted" -> {
+                val id = v.getLong("user")
+                fun fix(p: Person) = if (p.id == id) p.copy(changed = false) else p
+                state = st.copy(
+                    friends = st.friends.map(::fix),
+                    servers = st.servers.map { it.copy(members = it.members.map(::fix)) },
+                    dms = st.dms.map { it.copy(user = fix(it.user)) },
+                )
+                messages.clear()
+                complete.clear()
+                channel?.let(::openChannel)
             }
             "presence" -> {
                 val (id, on) = v.getLong("user") to v.getBoolean("on")

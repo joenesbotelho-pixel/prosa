@@ -8,12 +8,13 @@ use jni::JNIEnv;
 use opusic_c::{Channels, Decoder, SampleRate};
 use prosa_link::net::{MediaLink, Net, NetEvent};
 use prosa_link::p2p;
+use prosa_link::safe::Safe;
 use prosa_link::voice::{encode_loop, Shared};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
@@ -35,6 +36,7 @@ struct Core {
     rt: Runtime,
     shared: Arc<Shared>,
     live: Mutex<Live>,
+    safe: OnceLock<Result<Safe, String>>,
     events: (Sender<String>, Mutex<Receiver<String>>),
     video: (SyncSender<Vec<u8>>, Mutex<Receiver<Vec<u8>>>),
 }
@@ -44,7 +46,7 @@ static CORE: LazyLock<Core> = LazyLock::new(|| {
     let shared = Arc::new(Shared::default());
     shared.in_gain.set(1.0);
     shared.out_gain.set(1.0);
-    Core { rt: Runtime::new().expect("runtime"), shared, live: Default::default(), events: (etx, Mutex::new(erx)), video: (vtx, Mutex::new(vrx)) }
+    Core { rt: Runtime::new().expect("runtime"), shared, live: Default::default(), safe: OnceLock::new(), events: (etx, Mutex::new(erx)), video: (vtx, Mutex::new(vrx)) }
 });
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -64,9 +66,16 @@ fn give(env: &JNIEnv, s: String) -> jstring {
     env.new_string(s).map_or(std::ptr::null_mut(), |s| s.into_raw())
 }
 
-/// Uma vez por processo, antes de tudo: o iroh lê o DNS do aparelho por aqui.
+fn safe() -> Result<Safe, String> {
+    CORE.safe.get().cloned().unwrap_or(Err("Cofre fechado.".into()))
+}
+
+/// Uma vez por processo, antes de tudo: o iroh lê o DNS do aparelho por aqui, e as
+/// chaves da pessoa ficam em `dir`, a pasta privada do app.
 #[no_mangle]
-pub extern "system" fn Java_app_prosa_Native_start(env: JNIEnv, _: JClass, context: JObject) {
+pub extern "system" fn Java_app_prosa_Native_start(mut env: JNIEnv, _: JClass, context: JObject, dir: JString) {
+    let dir = text(&mut env, &dir);
+    CORE.safe.get_or_init(|| Safe::open(std::path::Path::new(&dir).join("chaves.json")));
     #[cfg(target_os = "android")]
     if let (Ok(vm), Ok(ctx)) = (env.get_java_vm(), env.new_global_ref(context)) {
         // SAFETY: a VM e a referência global (esquecida de propósito) valem até o processo acabar.
@@ -77,20 +86,37 @@ pub extern "system" fn Java_app_prosa_Native_start(env: JNIEnv, _: JClass, conte
     let _ = (env, context);
 }
 
-/// Lê um link: `{"rede", "amigo"}`, ou nulo se não for válido.
+/// Lê um link: `{"rede", "amigo", "chave"}`, ou nulo se não for válido.
 #[no_mangle]
 pub extern "system" fn Java_app_prosa_Native_parse(mut env: JNIEnv, _: JClass, link: JString) -> jstring {
     match p2p::Link::parse(&text(&mut env, &link)) {
-        Some(l) => give(&env, json!({ "rede": l.rede, "amigo": l.amigo }).to_string()),
+        Some(l) => give(&env, json!({ "rede": l.rede, "amigo": l.amigo, "chave": l.chave }).to_string()),
         None => std::ptr::null_mut(),
     }
 }
 
-/// Procura a rede e mantém a ligação. Avisa por "up", "down", "msg" ou "dead".
+/// Marca da minha chave nesta rede, para o link de amigo.
 #[no_mangle]
-pub extern "system" fn Java_app_prosa_Native_join(mut env: JNIEnv, _: JClass, epoch: jlong, rede: JString) {
-    let rede = text(&mut env, &rede);
+pub extern "system" fn Java_app_prosa_Native_mark(env: JNIEnv, _: JClass) -> jstring {
+    safe().map_or(std::ptr::null_mut(), |s| give(&env, s.my_mark()))
+}
+
+/// Código de segurança para comparar com `user`, ou nulo se a pessoa não tem chave.
+#[no_mangle]
+pub extern "system" fn Java_app_prosa_Native_code(env: JNIEnv, _: JClass, user: jlong) -> jstring {
+    safe().ok().and_then(|s| s.code(user)).map_or(std::ptr::null_mut(), |c| give(&env, c))
+}
+
+/// Procura a rede e mantém a ligação. `friend` e `mark` vêm do link e podem ser vazios. Avisa por "up", "down", "msg" ou "dead".
+#[no_mangle]
+pub extern "system" fn Java_app_prosa_Native_join(mut env: JNIEnv, _: JClass, epoch: jlong, rede: JString, friend: JString, mark: JString) {
+    let [rede, friend, mark] = [&rede, &friend, &mark].map(|s| text(&mut env, s));
     leave();
+    let safe = match safe() {
+        Ok(s) => s,
+        Err(e) => return tell(epoch, "dead", json!(e)),
+    };
+    safe.enter(&rede, (!mark.is_empty()).then_some((&friend, &mark)));
     let mut live = lock(&CORE.live);
     live.epoch = epoch;
     live.search = Some(CORE.rt.spawn(async move {
@@ -101,7 +127,7 @@ pub extern "system" fn Java_app_prosa_Native_join(mut env: JNIEnv, _: JClass, ep
                 if live.epoch != epoch {
                     return; // desistiram enquanto procurava
                 }
-                live.net = Some(Net::start(CORE.rt.handle(), base.clone(), move |e| match e {
+                live.net = Some(Net::start(CORE.rt.handle(), base.clone(), safe, move |e| match e {
                     NetEvent::Up => tell(epoch, "up", Value::Null),
                     NetEvent::Down(why) => tell(epoch, "down", json!(why)),
                     NetEvent::Msg(v) => tell(epoch, "msg", v),
@@ -200,8 +226,9 @@ pub extern "system" fn Java_app_prosa_Native_call(mut env: JNIEnv, _: JClass, ep
             skip.insert((from, kind));
         }
     };
+    let Ok(safe) = safe() else { return };
     let mut live = lock(&CORE.live);
-    let link = MediaLink::start(CORE.rt.handle(), &live.base, &ticket, on, move || tell(epoch, "media_down", Value::Null));
+    let link = MediaLink::start(CORE.rt.handle(), &live.base, &ticket, safe.media(), on, move || tell(epoch, "media_down", Value::Null));
     *lock(&CORE.shared.sink) = Some(link.voice.clone());
     live.media = Some(link);
 }
