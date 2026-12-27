@@ -1,0 +1,9 @@
+[package]
+name = "prosa-decoder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+opusic-c = "1.6"
+windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com"] }

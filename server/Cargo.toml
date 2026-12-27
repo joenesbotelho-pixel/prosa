@@ -1,0 +1,16 @@
+[package]
+name = "prosa-server"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
+futures-util = "0.3"
+serde_json = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+tokio-tungstenite = "0.28"
