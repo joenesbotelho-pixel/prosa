@@ -1,6 +1,6 @@
 # Prosa
 
-Chat, voz, vídeo e transmissão de tela para Windows, feito em Rust, com um app Android para entrar nas mesmas redes. Não há servidor central: cada rede vive no computador de quem a criou, e os amigos entram por um link. Não há senha: quem tem o link entra só com um nome.
+**Comunicação descentralizada**: chat, voz, vídeo e tela em redes criadas pelas próprias pessoas, sem uma empresa no meio. Cada rede vive no computador de quem a criou, os amigos entram por um link, e uma rede não depende da outra. Para Windows, feito em Rust, com um app Android para entrar nas mesmas redes. Não há senha: quem tem o link entra só com um nome.
 
 **[Site](https://joenesbotelho-pixel.github.io/prosa/)** · **[Baixar para Windows](https://github.com/joenesbotelho-pixel/prosa/releases/latest/download/Prosa-Windows.exe)** · **[Baixar para Android](https://github.com/joenesbotelho-pixel/prosa/releases/latest/download/Prosa-Android.apk)**
 
@@ -16,6 +16,8 @@ Chat, voz, vídeo e transmissão de tela para Windows, feito em Rust, com um app
 O link tem esta forma: `prosa:?rede=<chave>&amigo=<nome>`. A chave identifica a rede, que é achada pela mesma tabela distribuída que os torrents usam.
 
 Durante um vídeo, passe o mouse por cima para ver os controles. Dois cliques abrem a tela cheia; um clique alterna entre destaque e grade; o botão direito tem o volume de cada pessoa.
+
+Para excluir uma conversa, clique nela com o botão direito e escolha **Excluir conversa**. Ela some só para você; se a outra pessoa também a excluir, as mensagens são apagadas do PC da rede. Uma mensagem nova traz a conversa de volta, sem as antigas.
 
 ## No Android
 
@@ -53,6 +55,10 @@ No Android, o vídeo é decodificado pelo sistema, fora do app. A voz é decodif
 | `decoder` | Decodificação isolada |
 
 Testes: `cargo test --workspace`. Os que usam a tela e a internet de verdade: `cargo test -p prosa --test pipeline -- --include-ignored`.
+
+## Créditos
+
+Ideia e desenvolvimento: [Joenes Botelho](https://github.com/joenesbotelho-pixel), com ajuda do Claude, IA da Anthropic, no código, nos testes e no site.
 
 ## Licença
 

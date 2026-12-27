@@ -261,6 +261,7 @@ private fun Friends(st: State, ctx: Context) {
         Item(f.name, note, color, { Face(f.id, f.name, 44.dp, f.on) }, { Prosa.openDm(f.id, false) }) {
             IconButton(Ic.Call, "Ligar para ${f.name}", Tone.Go) { mic { Prosa.openDm(f.id, true) } }
             Menu(Ic.More, "Mais sobre ${f.name}") { close ->
+                if (dm != null) DeleteDm(dm, close)
                 Entry("Desfazer amizade", Ic.Unfriend, true) { close(); confirm = "Desfazer a amizade com ${f.name}?" to { Prosa.request("friend_remove", "user" to f.id) } }
             }
         }
@@ -345,6 +346,7 @@ private fun ColumnScope.ChatPage(st: State, ch: Long) {
         if (dm != null && Prosa.call?.channel != ch) {
             val calling = st.peers(ch).isNotEmpty()
             if (calling) Button("Entrar", Tone.Go, icon = Ic.Call) { mic { Prosa.joinCall(ch) } } else IconButton(Ic.Call, "Ligar", Tone.Go) { mic { Prosa.joinCall(ch) } }
+            Menu(Ic.More, "Opções da conversa") { close -> DeleteDm(dm, close) }
         }
     }
     val list = Prosa.messages[ch]
@@ -392,6 +394,12 @@ private fun ColumnScope.ChatPage(st: State, ch: Long) {
             }
         }
     }
+}
+
+@Composable
+private fun DeleteDm(dm: Dm, close: () -> Unit) = Entry("Excluir conversa", Ic.Trash, true) {
+    close()
+    confirm = "Excluir a conversa com ${dm.user.name}? As mensagens somem para você; a outra pessoa continua com as dela." to { Prosa.request("dm_delete", "channel" to dm.id) }
 }
 
 private fun day(ts: Long, ctx: Context) = DateFormat.getDateFormat(ctx).format(Date(ts))

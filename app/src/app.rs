@@ -558,6 +558,10 @@ impl App {
                 if self.channel.is_some_and(|c| !exists(c)) {
                     self.channel = None;
                 }
+                // Conversa excluída: se voltar, o histórico vem de novo do servidor.
+                self.messages.retain(|c, _| exists(*c));
+                self.unread.retain(|c| exists(*c));
+                self.complete.retain(|c| exists(*c));
             }
             "presence" => {
                 let (id, on) = (v["user"].as_i64(), v["on"] == true);

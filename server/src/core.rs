@@ -85,7 +85,8 @@ impl Core {
             CREATE INDEX IF NOT EXISTS members_user ON members(user);
             CREATE TABLE IF NOT EXISTS channels(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', server INTEGER REFERENCES servers(id) ON DELETE CASCADE, a INTEGER, b INTEGER, UNIQUE(a,b));
             CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, channel INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE, user INTEGER NOT NULL REFERENCES users(id), text TEXT NOT NULL, ts INTEGER NOT NULL);
-            CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel,id);",
+            CREATE INDEX IF NOT EXISTS messages_channel ON messages(channel,id);
+            CREATE TABLE IF NOT EXISTS cleared(channel INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE, user INTEGER NOT NULL REFERENCES users(id), upto INTEGER NOT NULL, closed INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(channel,user));",
         )?;
         Ok(Core { db, conns: HashMap::new(), rooms: BTreeMap::new(), next_conn: 1, media: Default::default() })
     }
@@ -289,7 +290,8 @@ impl Core {
             .collect();
         let dms = self.list(
             "SELECT u.id,u.name,c.id FROM channels c JOIN users u ON u.id=CASE WHEN c.a=?1 THEN c.b ELSE c.a END
-             WHERE c.kind='dm' AND (c.a=?1 OR c.b=?1) ORDER BY u.key",
+             WHERE c.kind='dm' AND (c.a=?1 OR c.b=?1)
+             AND NOT EXISTS(SELECT 1 FROM cleared x WHERE x.channel=c.id AND x.user=?1 AND x.closed=1) ORDER BY u.key",
             params![user],
             |r| Ok(json!({ "id": r.get::<_, i64>(2)?, "user": person(r)? })),
         );
@@ -358,6 +360,14 @@ impl Core {
         }
     }
 
+    /// Uma conversa excluída volta à lista, sem as mensagens antigas, quando há algo novo nela.
+    fn reopen(&self, c: &Channel) -> Result<(), String> {
+        if self.exec("UPDATE cleared SET closed=0 WHERE channel=? AND closed=1", params![c.id])? > 0 {
+            self.sync(&self.audience(c));
+        }
+        Ok(())
+    }
+
     // ---- operações ----
 
     pub fn op(&mut self, conn: u64, user: i64, op: &str, v: &Value) -> Res {
@@ -401,7 +411,30 @@ impl Core {
                     self.sync(&[user, other]);
                 }
                 let id: i64 = self.db.query_row("SELECT id FROM channels WHERE a=? AND b=?", [a, b], |r| r.get(0)).map_err(db_err)?;
+                if self.exec("UPDATE cleared SET closed=0 WHERE channel=? AND user=? AND closed=1", params![id, user])? > 0 {
+                    self.sync(&[user]);
+                }
                 return Ok(json!(id));
+            }
+            // Some só para quem pediu; quando os dois excluem, as mensagens são apagadas de vez.
+            "dm_delete" => {
+                let c = self.channel(user, int(v, "channel")?)?;
+                if c.server.is_some() {
+                    return Err(DENIED.into());
+                }
+                if self.rooms.get(&c.id).is_some_and(|r| r.iter().any(|p| p.user == user)) {
+                    return Err("Saia da chamada antes de excluir a conversa.".into());
+                }
+                self.exec(
+                    "INSERT INTO cleared(channel,user,upto) VALUES(?1,?2,(SELECT COALESCE(MAX(id),0) FROM messages WHERE channel=?1))
+                     ON CONFLICT(channel,user) DO UPDATE SET upto=MAX(upto,excluded.upto),closed=1",
+                    params![c.id, user],
+                )?;
+                self.exec(
+                    "DELETE FROM messages WHERE channel=?1 AND id<=(SELECT MIN(upto) FROM cleared WHERE channel=?1) AND (SELECT COUNT(*) FROM cleared WHERE channel=?1)=2",
+                    params![c.id],
+                )?;
+                self.sync(&[user]);
             }
 
             // servidores
@@ -476,8 +509,9 @@ impl Core {
                 let before = v["before"].as_i64().unwrap_or(i64::MAX);
                 let mut m = self.list(
                     "SELECT m.id,m.channel,m.user,u.name,m.text,m.ts FROM messages m JOIN users u ON u.id=m.user
-                     WHERE m.channel=? AND m.id<? ORDER BY m.id DESC LIMIT 50",
-                    params![c.id, before],
+                     WHERE m.channel=?1 AND m.id<?2 AND m.id>COALESCE((SELECT upto FROM cleared WHERE channel=?1 AND user=?3),0)
+                     ORDER BY m.id DESC LIMIT 50",
+                    params![c.id, before, user],
                     |r| Ok(json!({ "id": r.get::<_, i64>(0)?, "channel": r.get::<_, i64>(1)?, "user": r.get::<_, i64>(2)?, "name": r.get::<_, String>(3)?, "text": r.get::<_, String>(4)?, "ts": r.get::<_, i64>(5)? })),
                 );
                 m.reverse();
@@ -489,6 +523,7 @@ impl Core {
                 if c.kind == "voice" || text.is_empty() || text.chars().count() > 4000 {
                     return Err("A mensagem precisa ter de 1 a 4000 caracteres.".into());
                 }
+                self.reopen(&c)?;
                 let ts = now();
                 self.exec("INSERT INTO messages(channel,user,text,ts) VALUES(?,?,?,?)", params![c.id, user, text, ts])?;
                 let id = self.db.last_insert_rowid();
@@ -527,6 +562,7 @@ impl Core {
                 }
                 let first = room.is_empty();
                 room.push(Peer { conn, user, flags: FLAGS.map(|k| v[k] == true) });
+                self.reopen(&c)?;
                 let ticket = random_hex(16);
                 self.media.lock().unwrap_or_else(|e| e.into_inner()).join(conn, c.id, ticket.clone());
                 self.announce(c.id, &[]);

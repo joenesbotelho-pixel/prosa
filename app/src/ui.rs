@@ -243,9 +243,20 @@ impl App {
         for d in &st.dms {
             let note = if st.peers(d.id).is_empty() { "" } else { "em chamada" };
             let nav = Nav { text: &d.user.name, icon: None, face: Some((d.user.id, Some(d.user.on))), note, note_color: GREEN, selected: self.channel == Some(d.id), news: self.unread.contains(&d.id) };
-            if nav.show(ui).clicked() {
+            let r = nav.show(ui);
+            r.context_menu(|ui| self.delete_dm(ui, d));
+            if r.clicked() {
                 self.open_channel(d.id);
             }
+        }
+    }
+
+    fn delete_dm(&mut self, ui: &mut Ui, d: &Dm) {
+        if item(ui, Icon::Trash, "Excluir conversa", true).clicked() {
+            self.dialog = Some(Dialog::Confirm {
+                text: format!("Excluir a conversa com {}? As mensagens somem para você; a outra pessoa continua com as dela.", d.user.name),
+                op: json!({ "op": "dm_delete", "channel": d.id }),
+            });
         }
     }
 
@@ -477,8 +488,10 @@ impl App {
                         chip(ui, if k == SCREEN { Icon::Screen } else { Icon::Camera }, &s.info);
                     }
                 }
-            } else if dm.is_some() {
+            } else if let Some(d) = dm {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let more = tool(ui, Icon::More, "Opções da conversa", Tone::Quiet);
+                    egui::Popup::menu(&more).show(|ui| self.delete_dm(ui, d));
                     if button(ui, Some(Icon::Call), if st.peers(ch).is_empty() { "Ligar" } else { "Entrar na chamada" }, Tone::Go, 0.0).clicked() {
                         self.join_call(ch);
                     }
@@ -1282,7 +1295,7 @@ impl App {
                 self.toast = None;
                 return;
             }
-            egui::Area::new(egui::Id::unique("aviso")).order(egui::Order::Tooltip).anchor(Align2::CENTER_BOTTOM, [0.0, -24.0]).show(ctx, |ui| {
+            egui::Area::new(egui::Id::unique(("aviso", t))).default_width(520.0).order(egui::Order::Tooltip).anchor(Align2::CENTER_BOTTOM, [0.0, -24.0]).show(ctx, |ui| {
                 Frame::new().fill(TEXT).corner_radius(14).inner_margin(Margin::symmetric(20, 12)).shadow(shadow()).show(ui, |ui| ui.label(RichText::new(t).font(semi(14.5)).color(INK)));
             });
             ctx.request_repaint_after(std::time::Duration::from_millis(500));

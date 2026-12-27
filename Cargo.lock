@@ -4742,7 +4742,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "prosa"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "cpal",
@@ -4761,7 +4761,7 @@ dependencies = [
 
 [[package]]
 name = "prosa-android"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "iroh",
  "jni 0.21.1",
@@ -4773,7 +4773,7 @@ dependencies = [
 
 [[package]]
 name = "prosa-decoder"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "opusic-c",
  "windows",
@@ -4781,7 +4781,7 @@ dependencies = [
 
 [[package]]
 name = "prosa-link"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures-util",
  "iroh",
@@ -4795,7 +4795,7 @@ dependencies = [
 
 [[package]]
 name = "prosa-obs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "libobs",
  "serde_json",

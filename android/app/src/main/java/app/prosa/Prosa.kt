@@ -264,6 +264,8 @@ object Prosa {
                 state = s
                 if (s.servers.none { it.id == server }) server = null
                 channel?.let { if (s.dm(it) == null && s.channel(it) == null) channel = null }
+                // Conversa excluída: se voltar, o histórico vem de novo do servidor.
+                (messages.keys + unread.keys).filter { s.dm(it) == null && s.channel(it) == null }.forEach { messages.remove(it); unread.remove(it); complete.remove(it) }
             }
             "presence" -> {
                 val (id, on) = v.getLong("user") to v.getBoolean("on")

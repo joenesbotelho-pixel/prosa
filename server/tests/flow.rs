@@ -184,3 +184,40 @@ async fn servers_and_permissions() {
     a.ok(json!({"op":"server_delete","server":s})).await;
     a.fails(json!({"op":"history","channel":text})).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delete_dm() {
+    let addr = start("excluir").await;
+    let (mut a, mut b, mut c) = (C::new(&addr, "Ana").await, C::new(&addr, "Beto").await, C::new(&addr, "Caio").await);
+    a.ok(json!({"op":"friend_add","name":"Beto"})).await;
+    b.ok(json!({"op":"friend_accept","user":a.id})).await;
+    let dm = a.ok(json!({"op":"dm_open","user":b.id})).await;
+    let (history, delete) = (json!({"op":"history","channel":dm}), json!({"op":"dm_delete","channel":dm}));
+    let shown = |evs: Vec<Value>| evs.last().unwrap()["state"]["dms"].as_array().unwrap().len();
+    a.ok(json!({"op":"send","channel":dm,"text":"antiga"})).await;
+    c.fails(delete.clone()).await;
+
+    // Some só para a Ana.
+    a.seen("sync").await;
+    a.ok(delete.clone()).await;
+    assert_eq!(shown(a.seen("sync").await), 0);
+    assert_eq!(a.ok(history.clone()).await, json!([]));
+    assert_eq!(b.ok(history.clone()).await.as_array().unwrap().len(), 1);
+
+    // Mensagem nova traz a conversa de volta, sem o que foi excluído.
+    b.ok(json!({"op":"send","channel":dm,"text":"nova"})).await;
+    assert_eq!(shown(a.seen("sync").await), 1);
+    let h = a.ok(history.clone()).await;
+    assert_eq!((h.as_array().unwrap().len(), &h[0]["text"]), (1, &json!("nova")));
+
+    // Em chamada, não dá; abrir de novo pela lista de amigos a devolve vazia.
+    b.ok(json!({"op":"voice_join","channel":dm})).await;
+    b.fails(delete.clone()).await;
+    b.ok(json!({"op":"voice_leave"})).await;
+    b.ok(delete.clone()).await;
+    a.ok(delete.clone()).await;
+    a.seen("sync").await;
+    assert_eq!(a.ok(json!({"op":"dm_open","user":b.id})).await, dm);
+    assert_eq!(shown(a.seen("sync").await), 1);
+    assert_eq!(a.ok(history.clone()).await, json!([]));
+}
