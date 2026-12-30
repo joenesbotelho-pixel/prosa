@@ -36,6 +36,7 @@ O Android só atualiza um app assinado com a mesma chave. Guarde uma cópia de `
 - Use fone de ouvido: não há cancelamento de eco.
 - O modo **Jogo** entra no processo do jogo, como no OBS. Em jogos com anti-cheat, use **Janela**.
 - Quem está na sua rede, e os servidores de apoio que ajudam a conectar, podem ver seu IP.
+- Para achar esses servidores, o Prosa consulta o DNS do seu sistema e também DNS públicos (Cloudflare, Google e Quad9), porque o do provedor pode falhar.
 
 ## Cifra de ponta a ponta
 

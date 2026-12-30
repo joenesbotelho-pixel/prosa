@@ -1,10 +1,13 @@
 //! Rede entre pessoas, sem servidor central. Cada rede é uma chave pública; o link
 //! (no estilo dos magnet links) leva essa chave, e o endereço é achado na DHT do
 //! BitTorrent. A conexão é QUIC cifrada, direta sempre que os roteadores deixam.
+use futures_util::future::{select, BoxFuture, Either};
+use iroh::dns::{BoxIter, DnsError, DnsResolver, FallbackMode, Resolver, TxtRecordData};
 use iroh::endpoint::{presets, Connection};
 use iroh::{Endpoint, EndpointId, SecretKey};
 use iroh_mainline_address_lookup::DhtAddressLookup;
-use std::net::SocketAddr;
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
@@ -52,8 +55,93 @@ pub fn public_id(hex: &str) -> Option<String> {
     key_from(hex).map(|k| k.public().to_string())
 }
 
+/// Pergunta ao sistema e aos DNS públicos ao mesmo tempo e fica com quem responder antes.
+/// O iroh consulta só três servidores por vez, na ordem do sistema: se os primeiros do
+/// provedor estão mudos, o prazo acaba antes dos outros, e a rede não é publicada nem achada.
+#[derive(Debug)]
+struct Dns {
+    system: DnsResolver,
+    public: DnsResolver,
+}
+
+const DNS_WAIT: Duration = Duration::from_secs(5);
+
+impl Dns {
+    fn new() -> Dns {
+        Dns {
+            system: DnsResolver::builder().with_system_defaults().with_fallback_mode(FallbackMode::Never).build(),
+            public: DnsResolver::builder().with_fallback_mode(FallbackMode::Eager).build(),
+        }
+    }
+}
+
+/// A primeira resposta boa; se nenhuma vier, o erro de `a`.
+async fn first<T>(a: impl Future<Output = Result<T, DnsError>>, b: impl Future<Output = Option<T>>) -> Result<T, DnsError> {
+    match select(std::pin::pin!(a), std::pin::pin!(b)).await {
+        Either::Left((Ok(v), _)) | Either::Right((Some(v), _)) => Ok(v),
+        Either::Left((Err(e), b)) => b.await.ok_or(e),
+        Either::Right((None, a)) => a.await,
+    }
+}
+
+fn v4(ip: IpAddr) -> Option<Ipv4Addr> {
+    if let IpAddr::V4(ip) = ip { Some(ip) } else { None }
+}
+
+fn v6(ip: IpAddr) -> Option<Ipv6Addr> {
+    if let IpAddr::V6(ip) = ip { Some(ip) } else { None }
+}
+
+fn boxed<T: Send + 'static>(all: impl Iterator<Item = T>) -> BoxIter<T> {
+    Box::new(all.collect::<Vec<_>>().into_iter())
+}
+
+/// Endereços pelo próprio sistema, que sabe pular um DNS mudo.
+async fn by_system<T: Send + 'static>(host: String, pick: fn(IpAddr) -> Option<T>) -> Option<BoxIter<T>> {
+    let mut all = tokio::net::lookup_host((host.trim_end_matches('.'), 0)).await.ok()?.filter_map(|a| pick(a.ip())).peekable();
+    all.peek()?;
+    Some(boxed(all))
+}
+
+impl Resolver for Dns {
+    fn lookup_ipv4(&self, host: String) -> BoxFuture<'static, Result<BoxIter<Ipv4Addr>, DnsError>> {
+        let dns = self.public.clone();
+        Box::pin(async move {
+            let system = by_system(host.clone(), v4);
+            first(async { Ok(boxed(dns.lookup_ipv4(host, DNS_WAIT).await?.filter_map(v4))) }, system).await
+        })
+    }
+
+    fn lookup_ipv6(&self, host: String) -> BoxFuture<'static, Result<BoxIter<Ipv6Addr>, DnsError>> {
+        let dns = self.public.clone();
+        Box::pin(async move {
+            let system = by_system(host.clone(), v6);
+            first(async { Ok(boxed(dns.lookup_ipv6(host, DNS_WAIT).await?.filter_map(v6))) }, system).await
+        })
+    }
+
+    fn lookup_txt(&self, host: String) -> BoxFuture<'static, Result<BoxIter<TxtRecordData>, DnsError>> {
+        let (public, system) = (self.public.clone(), self.system.clone());
+        Box::pin(async move {
+            async fn ask(dns: DnsResolver, host: String) -> Result<BoxIter<TxtRecordData>, DnsError> {
+                Ok(boxed(dns.lookup_txt(host, DNS_WAIT).await?))
+            }
+            first(ask(public, host.clone()), async { ask(system, host).await.ok() }).await
+        })
+    }
+
+    fn clear_cache(&self) {
+        self.system.clear_cache();
+        self.public.clear_cache();
+    }
+
+    fn reset(&self) -> Box<dyn Resolver> {
+        Box::new(Dns::new())
+    }
+}
+
 async fn endpoint(key: Option<SecretKey>) -> Result<Endpoint, String> {
-    let mut b = Endpoint::builder(presets::N0).alpns(vec![ALPN.to_vec()]).address_lookup(DhtAddressLookup::builder());
+    let mut b = Endpoint::builder(presets::N0).alpns(vec![ALPN.to_vec()]).address_lookup(DhtAddressLookup::builder()).dns_resolver(DnsResolver::custom(Dns::new()));
     if let Some(k) = key {
         b = b.secret_key(k);
     }
@@ -102,18 +190,23 @@ pub async fn host(key_hex: &str, server: SocketAddr) -> Result<Endpoint, String>
 pub async fn join(rede: &str) -> Result<(Endpoint, SocketAddr), String> {
     let id: EndpointId = rede.parse().map_err(|_| "Esse link não é válido.")?;
     let ep = endpoint(None).await?;
-    let offline = |e: &dyn std::fmt::Display| {
+    let net = &ep;
+    let offline = |e: String| async move {
         eprintln!("rede: {e}");
-        "Ninguém atendeu nessa rede. Quem a criou precisa estar com o Prosa aberto.".to_string()
+        // Sem os servidores de apoio, o problema está deste lado, não no do amigo.
+        match tokio::time::timeout(Duration::ZERO, net.online()).await {
+            Ok(()) => "Ninguém atendeu nessa rede. Quem a criou precisa estar com o Prosa aberto.".to_string(),
+            Err(_) => "Este aparelho não alcançou os servidores que ajudam a achar a rede. Confira sua internet e tente de novo.".to_string(),
+        }
     };
     // Uma rede recém-aberta leva alguns segundos para aparecer, então insiste.
     let deadline = Instant::now() + Duration::from_secs(25);
     let first = loop {
         match tokio::time::timeout_at(deadline.into(), ep.connect(id, ALPN)).await {
             Ok(Ok(c)) => break c,
-            Ok(Err(e)) if Instant::now() + Duration::from_secs(2) >= deadline => return Err(offline(&e)),
+            Ok(Err(e)) if Instant::now() + Duration::from_secs(2) >= deadline => return Err(offline(e.to_string()).await),
             Ok(Err(_)) => tokio::time::sleep(Duration::from_secs(2)).await,
-            Err(e) => return Err(offline(&e)),
+            Err(e) => return Err(offline(e.to_string()).await),
         }
     };
     let local = TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?;
